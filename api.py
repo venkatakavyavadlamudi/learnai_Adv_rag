@@ -3,13 +3,8 @@ import os
 import logging
 
 from dotenv import load_dotenv
-from fastapi import (
-    FastAPI,
-    HTTPException,
-    Depends
-)
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from fastapi import FastAPI, HTTPException, Header
 from pydantic import BaseModel, Field
 
 from src.config import supabase_client
@@ -37,11 +32,6 @@ app = FastAPI(
 
 # Swagger will not display an authorization requirement.
 # Backend authentication is still enforced manually.
-
-security = HTTPBearer(
-    auto_error=False,
-    scheme_name="InternalBearer"
-)
 
 
 # ==================================================
@@ -252,43 +242,43 @@ def home():
 # SUPABASE AUTHENTICATION REQUIRED
 # ==================================================
 
-@app.post(
-    "/chat",
-    openapi_extra={"security": []}
-)
+
+@app.post("/chat")
 def chat(
-
     request: ChatRequest,
-
-    credentials: HTTPAuthorizationCredentials = Depends(security)
-
+    authorization: str | None = Header(default=None)
 ):
 
     try:
 
-        # ------------------------------------------
-        # 1. CHECK ACCESS TOKEN
-        # ------------------------------------------
-
-        if not credentials:
-
+        # 1. Check authorization header
+        if not authorization:
             raise HTTPException(
                 status_code=401,
                 detail="Supabase access token is required"
             )
 
-        # ------------------------------------------
-        # 2. VERIFY SUPABASE USER
-        # ------------------------------------------
+        # 2. Extract token
+        parts = authorization.split(" ", 1)
 
-        user_id = get_authenticated_user(
-            credentials.credentials
-        )
+        if len(parts) != 2 or parts[0].lower() != "bearer":
+            raise HTTPException(
+                status_code=401,
+                detail="Invalid authorization header"
+            )
 
-        # ------------------------------------------
-        # 3. AUTOMATICALLY DETECT USER ROLE
-        # ------------------------------------------
+        token = parts[1].strip()
 
+        if not token:
+            raise HTTPException(
+                status_code=401,
+                detail="Supabase access token is required"
+            )
+
+        # 3. Verify Supabase user
+        user_id = get_authenticated_user(token)
+
+        # 4. Automatically detect role
         role = get_user_role(user_id)
 
         logger.info(
@@ -296,51 +286,32 @@ def chat(
             role
         )
 
-        # ------------------------------------------
-        # 4. RUN ADVANCED RAG
-        # ------------------------------------------
-
+        # 5. Run RAG pipeline
         answer = process_chat(
             request,
             role,
             user_id
         )
 
-        # ------------------------------------------
-        # 5. RETURN ANSWER
-        # ------------------------------------------
-
         return {
-
             "answer": answer,
-
             "role": role
-
         }
 
     except HTTPException:
-
         raise
 
     except ValueError as error:
-
-        logger.warning(
-            "Profile or request error: %s",
-            error
-        )
-
         raise HTTPException(
             status_code=403,
             detail=str(error)
         )
 
     except Exception:
-
-        logger.exception(
-            "Advanced RAG failed"
-        )
+        logger.exception("Advanced RAG failed")
 
         raise HTTPException(
             status_code=500,
             detail="Unable to process your question"
         )
+
